@@ -1,0 +1,24 @@
+# gizli anahtarlar
+.env
+.env.*
+*.key
+
+# veri ve model dosyalari repoya girmez
+data/
+models/
+runs/
+*.pt
+*.npy
+*.parquet
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# yerel arac ayarlari
+.claude/settings.local.json
+.vscode/
+.idea/
