@@ -1,0 +1,23 @@
+# Veri hatti
+pandas
+numpy
+pyarrow
+requests
+httpx
+huggingface_hub
+pillow
+imagehash
+scipy
+
+# Model (ekran karti icin torch'u kendi CUDA surumunuze gore kurun: https://pytorch.org)
+torch
+transformers
+ultralytics
+
+# Arayuz
+fastapi>=0.115,<0.120
+uvicorn[standard]
+python-multipart
+
+# Testler
+pytest
