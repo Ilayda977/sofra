@@ -131,14 +131,18 @@ function setFood(it, f) {
   it.kcal100 = f.kcal_100g; it.p = f.protein_100g; it.y = f.yag_100g; it.k = f.karb_100g;
   it.portions = f.porsiyonlar || []; it.guven = f.guven;
   const piece = it.portions.findIndex((p) => PIECE_RX.test(p.etiket));
-  if (it.countEst > 0 && piece >= 0) { it.unit = piece; it.qty = Math.max(1, Math.round(it.countEst)); }
+  const measured = !!(it.est && it.est.gram);
+  // Olcumden gelen tahmin varsa gram olarak gosterilir; adet hesabi ona yakinsa (yuzde 20) adet daha okunur.
+  const pieceOk = it.countEst > 0 && piece >= 0 && (!measured || Math.abs(it.countEst * it.portions[piece].gram - it.gramsEst) <= 0.2 * it.gramsEst);
+  if (pieceOk) { it.unit = piece; it.qty = Math.max(1, Math.round(it.countEst)); }
+  else if (measured) { it.unit = -1; it.qty = Math.round(it.gramsEst); }
   else if (it.gramsEst > 0 && it.portions.length) { it.unit = 0; it.qty = Math.max(0.25, Math.round((it.gramsEst / it.portions[0].gram) * 4) / 4); }
   else if (it.portions.length) { it.unit = 0; it.qty = 1; }
   else { it.unit = -1; it.qty = it.gramsEst || 100; }
 }
 function makeItem(raw, id) {
-  const it = { id, box: raw.box || null, score: raw.score, agree: raw.agree, alternatives: raw.alternatives || [],
-               gramsEst: raw.grams || 0, countEst: raw.count || 0 };
+  const it = { id, box: raw.box || null, polygons: raw.polygons || [], score: raw.score, agree: raw.agree, alternatives: raw.alternatives || [],
+               gramsEst: raw.grams || 0, countEst: raw.count || 0, est: raw.tahmin || null, olcum: raw.olcum || null, container: raw.container || 0 };
   const f = raw.key && state.byKey.get(raw.key);
   if (f) setFood(it, f);
   else {
@@ -146,6 +150,47 @@ function makeItem(raw, id) {
                         p: null, y: null, k: null, portions: [], unit: -1, qty: it.gramsEst || 100, guven: "dusuk" });
   }
   return it;
+}
+// Yemek ya da tabak capi degisince ayni olcumlerle (maske alani, kap geometrisi) gramlari sunucuda yeniden hesaplat.
+async function reestimate(ctx, items) {
+  const list = items.filter((it) => it.olcum);
+  if (!list.length) return;
+  try {
+    const res = await api("/api/portion", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: list.map((it) => ({ id: it.id, container: it.container, olcum: { ...it.olcum, key: it.key || "" } })), containers: ctx.a.containers || [] }) });
+    const by = new Map(res.map((r) => [r.id, r.tahmin]));
+    for (const it of list) {
+      const t = by.get(it.id);
+      if (!t) continue;
+      it.est = t;
+      if (!t.gram) continue;
+      it.gramsEst = t.gram;
+      const f = it.key && state.byKey.get(it.key);
+      if (f) setFood(it, f); else { it.unit = -1; it.qty = Math.round(t.gram); }
+    }
+  } catch (e) { /* yeniden hesap yapilamazsa eldeki degerler kalir */ }
+  rerenderItems(ctx);
+}
+async function saveTruth(ctx, btn, msg) {
+  const a = ctx.a;
+  const items = a.items.filter((it) => itemGrams(it) > 0).map((it) => ({ key: it.key || "", ad: it.ad, gercek_gram: Math.round(itemGrams(it) * 10) / 10,
+    container: it.container || 0, olcum: it.olcum || null, tahmin: it.est || null }));
+  if (!items.length) { msg.textContent = "Kaydedilecek öğe yok."; return; }
+  btn.disabled = true;
+  try {
+    const fd = new FormData();
+    fd.append("image", a.file);
+    fd.append("data", JSON.stringify({ items, containers: a.containers || [], engine: a.engine || state.engine }));
+    const r = await api("/api/feedback", { method: "POST", body: fd });
+    msg.textContent = `Kaydedildi. Toplam ${r.toplam} tartılmış fotoğraf var.`;
+  } catch (e) {
+    msg.textContent = e.message || "Kaydedilemedi.";
+  } finally { btn.disabled = false; }
+}
+function changeFood(ctx, it, f) {
+  setFood(it, f); it.agree = false; it.alternatives = [];
+  rerenderItems(ctx);
+  reestimate(ctx, [it]);
 }
 const itemGrams = (it) => (it.unit >= 0 ? it.qty * it.portions[it.unit].gram : it.qty);
 const itemKcal = (it) => (itemGrams(it) * (it.kcal100 || 0)) / 100;
@@ -191,9 +236,19 @@ function renderAnaliz(root) {
     panel.append(totalCard,
       h("div", { class: "items-head" }, h("h2", null, a.items.length ? `Tabaktakiler · ${a.items.length}` : "Tabaktakiler"),
         h("button", { class: "btn sm", type: "button", onclick: () => openPicker("Yemek ekle", addFood) }, icon("plus"), "Yemek ekle")),
-      list,
-      h("p", { class: "fine" }, "Miktarlar fotoğraftan tahmin edilir; porsiyonu kendi tabağına göre düzelt. Kalori, miktar × 100 g değeri üzerinden hesaplanır."));
-    const ctx = { totalCard, list, overlay, a };
+      list);
+    const scaleBox = h("div", { class: "scale-box" });
+    panel.append(scaleBox,
+      h("p", { class: "fine" }, "Gramlar fotoğraftan tahmin edilir ve bir aralıkla verilir; tartı kadar kesin değildir. Miktarı kendi tabağına göre düzelt. Kalori, miktar × 100 g değeri üzerinden hesaplanır."));
+    const ctx = { totalCard, list, overlay, a, scaleBox };
+    setKids(scaleBox, scaleCard(ctx));
+    if (a.items.length && a.file && !state.busy) {               // tartilmis gercek gramlari kalibrasyon icin kaydet
+      const gtMsg = h("span", { class: "gt-msg", role: "status" });
+      const gtBtn = h("button", { class: "btn sm", type: "button", onclick: () => saveTruth(ctx, gtBtn, gtMsg) }, icon("check"), "Tartı ölçümü olarak kaydet");
+      panel.append(h("section", { class: "gt" },
+        h("p", null, "Yemekleri mutfak tartısıyla tarttıysan gramları yukarıda düzelt ve kaydet. Bu kayıtlar tahminin ne kadar tuttuğunu ölçmek ve ayarlamak için kullanılır; yalnızca bu bilgisayarda saklanır."),
+        h("div", { class: "row" }, gtBtn, gtMsg)));
+    }
     a.items.forEach((it, i) => list.append(itemRow(it, i, ctx)));
     if (!a.items.length && !state.busy && !state.error) {
       list.append(h("li", { class: "card empty" }, h("strong", null, "Yemek bulunamadı"), "Başka bir fotoğraf dene ya da yemeği elle ekle."));
@@ -209,20 +264,58 @@ function sceneLabel(s) {
   return { tek_yemek: "Tek yemek", tek_tabak_cok_yemek: "Tek tabakta birden çok yemek", sofra_cok_tabak: "Sofra, birden çok tabak", yemek_yok: "Yemek yok" }[s] || "Sonuç";
 }
 
+const KAP_AD = { duz_tabak: "Düz tabak", cukur_tabak: "Çukur tabak", kase: "Kase", tava: "Tava", tepsi: "Tepsi", bardak: "Bardak", fincan: "Fincan" };
+const KAP_OLCEK = ["duz_tabak", "cukur_tabak", "kase", "tava", "tepsi"];
+
+function polyCentroid(p) {
+  let A = 0, cx = 0, cy = 0;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const f = p[j][0] * p[i][1] - p[i][0] * p[j][1];
+    A += f; cx += (p[j][0] + p[i][0]) * f; cy += (p[j][1] + p[i][1]) * f;
+  }
+  return Math.abs(A) > 1e-9 ? [cx / (3 * A), cy / (3 * A)] : p[0];
+}
+
 function drawRegions(ctx) {
   const { overlay, a } = ctx;
   overlay.replaceChildren();
   const scale = Math.max(a.w, a.h) / 520;                      // rozet boyutu goruntu cozunurlugune gore
+  const r = 13 * scale;
+  const placed = [];
+  (a.containers || []).forEach((k) => {                        // kap elipsleri: yalnizca olcek kartinda ustune gelince gorunur
+    if (!KAP_OLCEK.includes(k.tur) || (!k.elips && !k.kose)) return;
+    const g = svg("g", { class: "kap", "data-no": k.no });
+    if (k.kose) {                                              // kare / dikdortgen kap
+      const points = k.kose.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      g.append(svg("polygon", { class: "halo", points }), svg("polygon", { class: "edge", points }));
+    } else {
+      const [cx, cy, d1, d2, ang] = k.elips;
+      const at = { cx, cy, rx: d1 / 2, ry: d2 / 2, transform: `rotate(${ang} ${cx} ${cy})` };
+      g.append(svg("ellipse", { class: "halo", ...at }), svg("ellipse", { class: "edge", ...at }));
+    }
+    overlay.append(g);
+  });
   a.items.forEach((it, i) => {
-    if (!it.box) return;
-    const [x1, y1, x2, y2] = it.box;
-    const x = x1 * a.w, y = y1 * a.h, w = (x2 - x1) * a.w, hh = (y2 - y1) * a.h;
+    const polys = (it.polygons || []).filter((p) => p.length >= 3);
+    if (!it.box && !polys.length) return;
     const color = SERIES(i + 1);
-    const g = svg("g", { class: "region", "data-id": it.id });
-    g.append(svg("rect", { class: "halo", x, y, width: w, height: hh, rx: 10 * scale }),
-      svg("rect", { class: "edge", x, y, width: w, height: hh, rx: 10 * scale, stroke: color, fill: color, "fill-opacity": 0 }));
-    const r = 13 * scale;
-    const cx = clamp(x + r * 0.9, r + 2, a.w - r - 2), cy = clamp(y + r * 0.9, r + 2, a.h - r - 2);
+    const g = svg("g", { class: "region" + (polys.length ? " mask" : ""), "data-id": it.id });
+    let cx, cy;
+    if (polys.length) {                                        // maske: yemegin gercek siniri
+      const d = polys.map((p) => "M" + p.map(([x, y]) => `${(x * a.w).toFixed(1)} ${(y * a.h).toFixed(1)}`).join("L") + "Z").join("");
+      g.append(svg("path", { class: "halo", d }), svg("path", { class: "edge", d, stroke: color, fill: color }));
+      const c = polyCentroid(polys[0]);
+      cx = c[0] * a.w; cy = c[1] * a.h;
+    } else {                                                   // maske yoksa kutu
+      const [x1, y1, x2, y2] = it.box;
+      const x = x1 * a.w, y = y1 * a.h, w = (x2 - x1) * a.w, hh = (y2 - y1) * a.h;
+      g.append(svg("rect", { class: "halo", x, y, width: w, height: hh, rx: 10 * scale }),
+        svg("rect", { class: "edge", x, y, width: w, height: hh, rx: 10 * scale, stroke: color, fill: color, "fill-opacity": 0 }));
+      cx = x + r * 0.9; cy = y + r * 0.9;
+    }
+    while (placed.some(([px, py]) => Math.hypot(px - cx, py - cy) < r * 1.9)) cx += r * 2.2;   // ust uste binen rozetleri kaydir
+    cx = clamp(cx, r + 2, a.w - r - 2); cy = clamp(cy, r + 2, a.h - r - 2);
+    placed.push([cx, cy]);
     g.append(svg("circle", { cx, cy, r: r + 2 * scale, fill: "var(--surface)" }), svg("circle", { cx, cy, r, fill: color }));
     const t = svg("text", { x: cx, y: cy, "text-anchor": "middle", "dominant-baseline": "central", fill: (i % 8) === 3 ? "var(--on-series-4)" : "#fff" }, String(i + 1));
     t.style.fontSize = 14 * scale + "px";
@@ -232,6 +325,65 @@ function drawRegions(ctx) {
     g.addEventListener("click", () => { const row = ctx.list.querySelector(`[data-id="${it.id}"]`); if (row) row.scrollIntoView({ block: "nearest", behavior: "smooth" }); });
     overlay.append(g);
   });
+}
+function showKap(ctx, no) {
+  ctx.overlay.querySelectorAll(".kap").forEach((g) => g.classList.toggle("on", no != null && g.dataset.no === String(no)));
+  ctx.overlay.classList.toggle("kap-mode", no != null);
+}
+
+// ---------------------------------------------------------------- analiz: gram tahmininin dokumu ve olcek
+const TAHMIN_AD = { grok: "Grok tahmini", alan: "Alan hesabı", adet: "Adet hesabı", onsel: "Tipik porsiyon" };
+function estimateBlock(it) {
+  const t = it.est;
+  if (!t || !t.gram) return null;
+  const rows = (t.tahminler || []).map((e) => h("div", { class: "est-row" },
+    h("span", { class: "n" }, TAHMIN_AD[e.kaynak] || e.kaynak),
+    h("span", { class: "g" }, `${fmt(e.gram)} g`),
+    h("span", { class: "w", title: "Bu kaynağın birleşik tahmindeki ağırlığı" }, h("i", { style: { width: Math.round((e.agirlik || 0) * 100) + "%" } })),
+    h("span", { class: "pct" }, `%${Math.round((e.agirlik || 0) * 100)}`),
+    h("span", { class: "d" }, e.aciklama || "")));
+  const body = h("div", { class: "est-body" }, rows);
+  const o = t.olcek;
+  if (o && o.kaynak === "kap") {
+    body.append(h("p", { class: "est-note" }, `Ölçek: ${(KAP_AD[o.kap_tur] || "kap").toLocaleLowerCase("tr")} ${fmt(o.cap_cm, 1)} cm (${o.cap_kaynak === "kullanici" ? "senin ölçün" : o.cap_kaynak === "varsayilan" ? "varsayılan" : "Grok tahmini"})` + (t.alan_cm2 ? ` · maske alanı ${fmt(t.alan_cm2)} cm²` : "")));
+  } else if (o && o.kaynak === "sahne") {
+    body.append(h("p", { class: "est-note" }, "Ölçek: bu öğenin kendi tabağı yok; sofradaki diğer tabaklardan kaba bir ölçek alındı."));
+  } else {
+    body.append(h("p", { class: "est-note" }, "Fotoğrafta ölçek alınabilecek bir tabak bulunamadı; alan hesabı yapılmadı."));
+  }
+  const warns = [...new Set((t.tahminler || []).flatMap((e) => e.uyari || []))];
+  if (warns.length) body.append(h("p", { class: "est-note warn" }, icon("alert", 14), "Alan hesabı zayıf: " + warns.join("; ") + "."));
+  return h("details", { class: "est" },
+    h("summary", null, h("span", null, `Tahmin aralığı ${fmt(t.gram_dusuk)}–${fmt(t.gram_yuksek)} g`), h("span", { class: "how" }, "nasıl hesaplandı?")),
+    body);
+}
+function scaleCard(ctx) {
+  const ks = (ctx.a.containers || []).filter((k) => KAP_OLCEK.includes(k.tur));
+  if (!ks.length) return null;
+  const rows = ks.map((k) => {
+    const names = ctx.a.items.filter((it) => it.container === k.no).map((it) => it.ad);
+    const inp = h("input", { type: "number", inputmode: "decimal", min: "5", max: "120", step: "1", value: String(k.cap_cm), "aria-label": `${KAP_AD[k.tur]} çapı, santimetre` });
+    inp.addEventListener("change", () => {
+      const v = parseFloat(String(inp.value).replace(",", "."));
+      if (!Number.isFinite(v) || v < 5 || v > 120) { inp.value = String(k.cap_cm); return; }
+      k.cap_cm = v; k.cap_kaynak = "kullanici";
+      reestimate(ctx, ctx.a.items);
+    });
+    const src = k.cap_kaynak === "kullanici" ? "senin ölçün" : k.cap_kaynak === "varsayilan" ? "varsayılan" : "Grok tahmini";
+    const row = h("div", { class: "kap-row" },
+      h("div", { class: "kap-name" }, h("b", null, KAP_AD[k.tur] || "Kap"), h("span", null, names.length ? names.join(", ") : "içinde tanınan yemek yok")),
+      h("label", { class: "kap-in" }, inp, h("span", null, "cm")),
+      h("span", { class: "kap-src" }, k.kesik ? src + " · kadraja sığmıyor" : src));
+    row.addEventListener("pointerenter", () => showKap(ctx, k.no));
+    row.addEventListener("pointerleave", () => showKap(ctx, null));
+    inp.addEventListener("focus", () => showKap(ctx, k.no));
+    inp.addEventListener("blur", () => showKap(ctx, null));
+    return row;
+  });
+  return h("section", { class: "card scale", "aria-label": "Tabak ölçüsü" },
+    h("h3", null, "Tabak ölçüsü"),
+    h("p", null, "Alan hesabı tabağın çapına dayanır. Çapı biliyorsan düzelt; gramlar yeniden hesaplanır."),
+    rows);
 }
 function highlight(ctx, id) {
   ctx.overlay.querySelectorAll(".region").forEach((g) => {
@@ -262,9 +414,15 @@ function itemRow(it, i, ctx) {
   const kcalB = h("b", null, fmt(itemKcal(it)));
   const gramsEl = h("span", { class: "grams" });
   const qtyIn = h("input", { type: "number", inputmode: "decimal", min: "0", step: it.unit >= 0 ? "0.25" : "10", value: String(it.qty), "aria-label": "Miktar" });
+  // gram birimindeyken porsiyon karsiligini, porsiyon birimindeyken gram karsiligini goster
+  const gramsText = () => {
+    const g = itemGrams(it);
+    if (it.unit >= 0) return `≈ ${fmt(g)} g`;
+    return it.portions.length && g > 0 ? `≈ ${nf1.format(g / it.portions[0].gram)} ${it.portions[0].etiket.replace(/^1\s+/, "")}` : "";
+  };
   const refresh = () => {
     kcalB.textContent = fmt(itemKcal(it));
-    gramsEl.textContent = it.unit >= 0 ? `≈ ${fmt(itemGrams(it))} g` : "";
+    gramsEl.textContent = gramsText();
     drawTotal(ctx);
   };
   const stepBy = (dir) => {
@@ -289,35 +447,37 @@ function itemRow(it, i, ctx) {
   const alts = (it.alternatives || []).filter((x) => state.byKey.has(x.key) && x.key !== it.key && (x.score == null || x.score >= 0.08)).slice(0, 3);
   if (alts.length && !it.agree) {
     meta.append(h("span", { class: "alt-label" }, "Şu da olabilir:"));
-    alts.forEach((x) => meta.append(h("button", { class: "chip outline", type: "button", onclick: () => { setFood(it, state.byKey.get(x.key)); it.agree = false; it.alternatives = []; rerenderItems(ctx); } }, x.ad)));
+    alts.forEach((x) => meta.append(h("button", { class: "chip outline", type: "button", onclick: () => changeFood(ctx, it, state.byKey.get(x.key)) }, x.ad)));
   }
   const li = h("li", { class: "item", dataset: { id: it.id } },
     h("span", { class: "badge" + ((i % 8) === 3 ? " s4" : ""), style: { "--c": it.box ? SERIES(i + 1) : "var(--muted)" } }, String(i + 1)),
     h("div", { class: "item-main" },
-      h("button", { class: "item-name", type: "button", title: "Yemeği değiştir", onclick: () => openPicker("Yemeği değiştir", (f) => { setFood(it, f); it.agree = false; it.alternatives = []; rerenderItems(ctx); }) }, it.ad, icon("chevron", 16)),
+      h("button", { class: "item-name", type: "button", title: "Yemeği değiştir", onclick: () => openPicker("Yemeği değiştir", (f) => changeFood(ctx, it, f)) }, it.ad, icon("chevron", 16)),
       meta,
       h("div", { class: "portion" },
         h("div", { class: "stepper" }, h("button", { type: "button", "aria-label": "Azalt", onclick: () => stepBy(-1) }, "−"), qtyIn, h("button", { type: "button", "aria-label": "Artır", onclick: () => stepBy(1) }, "+")),
-        unitSel, gramsEl)),
+        unitSel, gramsEl),
+      estimateBlock(it)),
     h("div", { class: "item-side" },
       h("div", { class: "item-kcal" }, kcalB, h("span", null, "kcal")),
       h("button", { class: "x-btn", type: "button", "aria-label": `${it.ad} öğesini kaldır`, onclick: () => { ctx.a.items = ctx.a.items.filter((x) => x !== it); rerenderItems(ctx); } }, icon("close", 16))));
   li.addEventListener("pointerenter", () => highlight(ctx, it.id));
   li.addEventListener("pointerleave", () => highlight(ctx, null));
-  gramsEl.textContent = it.unit >= 0 ? `≈ ${fmt(itemGrams(it))} g` : "";
+  gramsEl.textContent = gramsText();
   return li;
 }
 function rerenderItems(ctx) {
   ctx.list.replaceChildren(...ctx.a.items.map((it, i) => itemRow(it, i, ctx)));
   const head = ctx.list.parentElement.querySelector(".items-head h2");
   if (head) head.textContent = ctx.a.items.length ? `Tabaktakiler · ${ctx.a.items.length}` : "Tabaktakiler";
+  if (ctx.scaleBox) setKids(ctx.scaleBox, scaleCard(ctx));
   drawRegions(ctx);
   drawTotal(ctx);
 }
 function addFood(f) {
   const a = state.analysis;
   if (!a) return;
-  const it = { id: Date.now(), box: null, score: null, agree: false, alternatives: [], gramsEst: 0, countEst: 0 };
+  const it = { id: Date.now(), box: null, polygons: [], score: null, agree: false, alternatives: [], gramsEst: 0, countEst: 0, est: null, olcum: null, container: 0 };
   setFood(it, f);
   a.items.push(it);
   render();
@@ -390,7 +550,8 @@ async function analyze(file) {
     const res = await api("/api/analyze", { method: "POST", body: fd });
     const a = state.analysis;
     a.items = (res.items || []).map((raw, i) => makeItem(raw, raw.id ?? i + 1));
-    a.scene = res.scene; a.note = res.note || res.warning || ""; a.seconds = res.seconds; a.engine = res.engine;
+    a.containers = res.containers || [];
+    a.scene = res.scene; a.note = [res.note, res.warning].filter(Boolean).join(" "); a.seconds = res.seconds; a.engine = res.engine;
     $("#live").textContent = `${a.items.length} öğe bulundu.`;
   } catch (e) {
     state.error = e.message || "Çözümleme başarısız oldu.";

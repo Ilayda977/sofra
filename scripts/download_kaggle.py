@@ -1,7 +1,7 @@
 """Kaggle'daki acik veri setlerini (giris gerektirmeden) zip olarak indirir ve acar.
 
 Tekrar calistirilabilir: zip varsa indirmeyi, klasor doluysa acmayi atlar.
-Kullanim:  python -I scripts/download_kaggle.py [grup ...]   (grup: small, images)
+Kullanim:  python -I scripts/download_kaggle.py [grup ...]   (grup: small, images, portion)
 """
 import sys
 import zipfile
@@ -23,6 +23,8 @@ TARGETS = [
     ("images", "images", "pulfic/turkishfood"),
     ("images", "images", "bingolo/turkishcuisinenet"),
     ("images", "images", "dietapp/turkish-food"),
+    # Telefonla cekilmis, malzeme agirliklari tartilmis ve maskelenmis 889 fotograf (CC BY-NC-SA 4.0): gram tahminini olcmek icin
+    ("portion", "portion", "nutritionverse/nutritionverse-real"),
 ]
 
 

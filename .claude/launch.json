@@ -6,6 +6,12 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["-m", "uvicorn", "app.server:app", "--port", "8765"],
       "port": 8765
+    },
+    {
+      "name": "inceleme",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8766", "--directory", "data/review"],
+      "port": 8766
     }
   ]
 }
