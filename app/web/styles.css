@@ -179,7 +179,16 @@ button.chip:hover { background: var(--surface-3); color: var(--ink); }
 .scan-pill { display: inline-flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px 9px 12px; box-shadow: var(--shadow); font-weight: 540; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--ink); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.region rect { vector-effect: non-scaling-stroke; transition: fill-opacity .12s, opacity .12s; }
+.region rect, .region path, .kap ellipse, .kap polygon { vector-effect: non-scaling-stroke; transition: fill-opacity .12s, opacity .12s; }
+.region path { stroke-linejoin: round; }
+.region.mask .halo { stroke-width: 4.5; }
+.region.mask .edge { stroke-width: 2.25; fill-opacity: 0.16; }
+.region.mask.active .edge { fill-opacity: 0.36; }
+.kap { opacity: 0; transition: opacity .12s; pointer-events: none; }
+.kap.on { opacity: 1; }
+.kap .halo { fill: none; stroke: #fff; stroke-opacity: 0.9; stroke-width: 5; }
+.kap .edge { fill: none; stroke: #1c1f24; stroke-width: 2; stroke-dasharray: 7 5; }
+svg.kap-mode .region { opacity: 0.35; }
 .region .halo { fill: none; stroke: #fff; stroke-opacity: 0.9; stroke-width: 6; }
 .region .edge { stroke-width: 3; }
 .region { transition: opacity .12s; }
@@ -230,6 +239,43 @@ button.chip:hover { background: var(--surface-3); color: var(--ink); }
 .x-btn { width: 28px; height: 28px; border-radius: 8px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
 .x-btn:hover { background: var(--surface-2); color: var(--ink); }
 .fine { color: var(--muted); font-size: 12.5px; margin-top: 14px; }
+
+/* gram tahmininin dokumu */
+.est { margin-top: 10px; font-size: 12.5px; color: var(--ink-2); }
+.est summary { display: inline-flex; gap: 8px; align-items: baseline; cursor: pointer; list-style: none; font-variant-numeric: tabular-nums; }
+.est summary::-webkit-details-marker { display: none; }
+.est summary .how { color: var(--muted); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.est summary:hover .how, .est[open] summary .how { color: var(--ink); }
+.est-body { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); display: grid; gap: 7px; }
+.est-row { display: grid; grid-template-columns: minmax(96px, auto) 58px 54px 34px; column-gap: 8px; align-items: center; }
+.est-row .n { color: var(--ink); font-weight: 540; }
+.est-row .g { text-align: right; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.est-row .w { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.est-row .w i { display: block; height: 100%; border-radius: 999px; background: var(--ink-2); }
+.est-row .pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.est-row .d { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+.est-note { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.est-note.warn { display: flex; gap: 6px; align-items: flex-start; color: var(--ink-2); }
+.est-note.warn svg { flex: none; margin-top: 1px; color: var(--warning); }
+
+/* tarti olcumu kaydi */
+.gt { margin-top: 14px; padding: 14px 16px; border-radius: 14px; border: 1px dashed var(--line-strong); }
+.gt p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+.gt .row { align-items: center; gap: 10px; flex-wrap: wrap; }
+.gt-msg { color: var(--ink-2); font-size: 12.5px; }
+
+/* tabak olcusu */
+.scale-box:empty { display: none; }
+.scale { padding: 16px; margin-top: 14px; }
+.scale h3 { margin: 0 0 4px; font-size: 14.5px; }
+.scale > p { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
+.kap-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+.kap-name { min-width: 0; display: grid; }
+.kap-name b { font-weight: 600; font-size: 13.5px; }
+.kap-name span { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kap-in { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 13px; grid-row: span 2; }
+.kap-in input { width: 62px; height: 32px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); color: var(--ink); text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kap-src { color: var(--muted); font-size: 12px; }
 
 /* ---------------------------------------------------------------- yemekler */
 .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
