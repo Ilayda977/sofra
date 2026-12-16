@@ -13,14 +13,14 @@ import sys
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from nefis import recognize  # noqa: E402
+from nefis import recognize, segment  # noqa: E402
 from nefis.config import load_xai_key  # noqa: E402
 from nefis.grok import MODEL_FAST, MODEL_VISION, GrokError  # noqa: E402
 from nefis.textnorm import fold  # noqa: E402
@@ -76,9 +76,9 @@ LIGHT = ("key", "ad", "tip", "tip_ad", "grup_ad", "kcal_100g", "protein_100g", "
 
 @app.get("/api/health")
 def health():
-    return {"grok": bool(load_xai_key()), "yerel": recognize.local_available(), "katalog": len(catalog()),
+    return {"grok": bool(load_xai_key()), "yerel": recognize.local_available(), "maske": segment.pick_backend(), "katalog": len(catalog()),
             "tarif_db": (APP_DATA / "recipes.db").exists(), "ornekler": _load("samples/samples.json", []),
-            "motorlar": [{"id": "grok", "ad": "Grok (ayrıntılı)", "aciklama": "Birden çok yemeği ve sofrayı ayırır. 10–60 sn sürebilir.", "model": MODEL_VISION},
+            "motorlar": [{"id": "grok", "ad": "Grok (ayrıntılı)", "aciklama": "Birden çok yemeği ve sofrayı ayırır; yemekleri maskeler, gramı tabak ölçüsünden de hesaplar. 10–90 sn sürebilir.", "model": MODEL_VISION},
                          {"id": "grok_hizli", "ad": "Grok (hızlı)", "aciklama": "Birkaç saniyede sonuç; benzer yemekleri karıştırabilir.", "model": MODEL_FAST},
                          {"id": "yerel", "ad": "Yerel model", "aciklama": "Bu projede eğitilen sınıflandırıcı. Fotoğrafı tek yemek sayar, internet gerekmez.", "model": "SigLIP2 + doğrusal katman"}]}
 
@@ -168,6 +168,10 @@ def api_analyze(image: UploadFile = File(...), engine: str = Form("grok")):
                 raise HTTPException(400, "Grok anahtarı bulunamadı. Proje klasöründeki .env.txt dosyasına anahtarı koyun ya da Yerel modeli seçin.")
             res = recognize.analyze_grok(jpeg, model=MODEL_VISION if engine == "grok" else MODEL_FAST)
             res["engine"] = engine
+            try:                                        # yerel olcum: maske, tabak olcegi, birlesik gram
+                res = recognize.measure(jpeg, res, porsiyon_of=_portions_of)
+            except Exception as e:                      # olcum yapilamazsa Grok'un kendi tahminiyle devam et
+                res["warning"] = f"Maske ve alan ölçümü yapılamadı ({type(e).__name__}); gramlar yalnızca Grok tahmini."
             try:
                 res = recognize.refine_with_local(jpeg, res)
             except Exception as e:                      # ikinci gorus alinamazsa sonucu bozma
@@ -182,7 +186,71 @@ def api_analyze(image: UploadFile = File(...), engine: str = Form("grok")):
         raise HTTPException(502, f"Grok yanıt vermedi: {e}") from e
     res["image"] = {"width": w, "height": h}
     res["seconds"] = round(time.time() - t0, 1)
-    return JSONResponse(res)
+    return JSONResponse(recognize.strip_private(res))
+
+
+def _portions_of(key: str):
+    return (catalog_by_key().get(key) or {}).get("porsiyonlar")
+
+
+@app.post("/api/portion")
+def api_portion(payload: dict = Body(...)):
+    """Ham ölçümlerden gramları yeniden hesaplar (kullanıcı tabak çapını ya da yemeği değiştirdiğinde). Görüntü gerekmez."""
+    items = payload.get("items")
+    containers = payload.get("containers") or []
+    if not isinstance(items, list) or not isinstance(containers, list) or len(items) > 60 or len(containers) > 60:
+        raise HTTPException(400, "Geçersiz istek.")
+    try:
+        return recognize.reestimate(items, containers, porsiyon_of=_portions_of)
+    except (TypeError, ValueError, KeyError) as e:
+        raise HTTPException(400, f"Ölçümler okunamadı: {type(e).__name__}") from e
+
+
+FEEDBACK = ROOT / "data" / "feedback"
+_OLCUM_KEYS = ("key", "alan_px", "maske_guven", "maske_yontem", "ortusme", "adet", "grok_gram", "grok_h", "grok_rho", "grok_bicim")
+
+
+@app.post("/api/feedback")
+def api_feedback(image: UploadFile = File(...), data: str = Form(...)):
+    """Tartıyla ölçülmüş gerçek gramları fotoğrafla birlikte data/feedback/ altına kaydeder (kalibrasyon verisi; yalnızca bu bilgisayarda kalır)."""
+    raw = image.file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(413, "Fotoğraf çok büyük (en fazla 15 MB).")
+    try:
+        payload = json.loads(data)
+        items = payload["items"]
+        assert isinstance(items, list) and 0 < len(items) <= 60
+        clean = []
+        for it in items:
+            g = float(it["gercek_gram"])
+            if not (0 <= g <= 5000):
+                raise ValueError("gram")
+            t = it.get("tahmin") or {}
+            clean.append({
+                "key": str(it.get("key") or "")[:60], "ad": str(it.get("ad") or "")[:80], "gercek_gram": round(g, 1),
+                "container": int(it.get("container") or 0),
+                "olcum": {k: (it.get("olcum") or {}).get(k) for k in _OLCUM_KEYS} if it.get("olcum") else None,
+                "tahmin_gram": t.get("gram"), "tahmin_dusuk": t.get("gram_dusuk"), "tahmin_yuksek": t.get("gram_yuksek"),
+                "tahminler": [{"kaynak": str(e.get("kaynak"))[:12], "gram": float(e.get("gram") or 0), "sigma": float(e.get("sigma") or 0),
+                               "agirlik": float(e.get("agirlik") or 0)} for e in (t.get("tahminler") or [])][:8],
+            })
+        containers = [{k: c.get(k) for k in ("no", "tur", "cap_cm", "cap_kaynak", "cap_grok", "uzun_px", "kisa_px", "egim", "yontem", "kalite", "kesik", "alan_px")}
+                      for c in (payload.get("containers") or [])][:60]
+        jpeg, w, h = recognize.prepare_image(raw)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, "Kayıt okunamadı; gramları kontrol et.") from e
+    import hashlib
+
+    rid = time.strftime("%Y%m%d-%H%M%S") + "-" + hashlib.sha1(jpeg).hexdigest()[:8]
+    d = FEEDBACK / rid
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "foto.jpg").write_bytes(jpeg)
+    rec = {"id": rid, "zaman": time.strftime("%Y-%m-%dT%H:%M:%S"), "image": {"width": w, "height": h}, "engine": str(payload.get("engine") or "")[:20],
+           "not": str(payload.get("not") or "")[:500], "items": clean, "containers": containers}
+    (d / "kayit.json").write_text(json.dumps(rec, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+    return {"id": rid, "toplam": sum(1 for _ in FEEDBACK.glob("*/kayit.json"))}
 
 
 for _name in ("thumbs", "samples"):

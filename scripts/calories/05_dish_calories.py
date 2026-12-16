@@ -110,7 +110,14 @@ def q(s: pd.Series, p: float) -> float | None:
 
 
 def r1(x, n=1):
-    return None if x is None or (isinstance(x, float) and np.isnan(x)) else round(float(x), n)
+    """Yuvarla; None / NaN (numpy float32 dahil) icin None dondur: JSON'a NaN yazilmasin."""
+    if x is None:
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else round(v, n)
 
 
 def main() -> None:
@@ -300,7 +307,7 @@ def main() -> None:
                 o["ornek_tarif"] = {"recipe_id": rid, "baslik": r.title, "kisi": r1(r.servings, 0), "kcal_porsiyon": r1(r.kcal_serving, 0),
                                     "kcal_100g": r1(r.kcal_100g), "pismis_g": r1(r.cooked_g, 0), "malzemeler": by.get(rid, [])}
 
-    (OUT / "dish_calories.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    (OUT / "dish_calories.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
     flat = pd.DataFrame([{**{k: v for k, v in o.items() if k not in ("kaynaklar", "porsiyonlar", "ornek_tarif", "notlar")},
                           "tarif_kcal": o["kaynaklar"].get("tarif", {}).get("kcal"), "tarif_n": o["kaynaklar"].get("tarif", {}).get("n"),
                           "tarif_p25": o["kaynaklar"].get("tarif", {}).get("p25"), "tarif_p75": o["kaynaklar"].get("tarif", {}).get("p75"),

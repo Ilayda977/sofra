@@ -86,6 +86,9 @@ def write_thumbs(picks: dict[str, list[str]]) -> dict[str, list[str]]:
     return res
 
 
+MIXED_PLATE = "kaggle__pulfic__turkishfood/CombinedFood/images/burrito/737595.jpg"
+
+
 def write_samples(images: pd.DataFrame) -> int:
     """Arayuzdeki "Ornekle dene" gorselleri: TEST bolumunden (model egitimde gormedi) tek yemekler + 4 tabakli bir sofra kolaji."""
     from PIL import Image
@@ -108,6 +111,11 @@ def write_samples(images: pd.DataFrame) -> int:
             out.append({"ad": DISHES[key].ad, "url": f"samples/{name}"})
         except Exception:
             pass
+    try:                                               # ayni tabakta uc yemek, tabagin kenari tam gorunuyor: maske ve olcek ornegi (elle secildi)
+        Image.open(IMG / MIXED_PLATE).convert("RGB").save(sdir / "karisik_tabak.jpg", "JPEG", quality=90)
+        out.append({"ad": "Karışık tabak", "url": "samples/karisik_tabak.jpg"})
+    except Exception:
+        pass
     try:
         canvas = Image.new("RGB", (1100, 1100), (214, 200, 178))
         for key, (x, y) in zip(("mercimek_corbasi", "pirinc_pilavi", "kuru_fasulye", "coban_salatasi"), ((40, 40), (570, 60), (60, 580), (580, 570))):
@@ -203,7 +211,7 @@ def main() -> None:
         o["egitimde"] = c is not None
         catalog.append(o)
     catalog.sort(key=lambda x: fold(x["ad"]))
-    (APP / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+    (APP / "catalog.json").write_text(json.dumps(catalog, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     print("katalog:", len(catalog), "yemek", flush=True)
 
     db_info = {}
